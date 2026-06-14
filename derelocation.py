@@ -6,6 +6,11 @@ from capstone import Cs, CS_ARCH_X86, CS_MODE_32, CS_MODE_64
 from capstone.x86_const import X86_OP_MEM, X86_OP_IMM
 import pefile
 
+try:
+    import volatility.debug as debug
+except ImportError:
+    import logging as debug
+
 PAGE_SIZE = 4096
 NUM_PAD_ELEMENTS = 4
 NUM_PAD_ELEMENTS_64 = 4
@@ -209,7 +214,7 @@ def derelocation_LoadConfig(pe):
                 else:
                     return
     except Exception as e:
-        print e
+        debug.debug('Error in derelocation_LoadConfig: {0}'.format(e))
 
 
 def derelocation_iat(pe):
@@ -621,7 +626,7 @@ def guided_derelocation(pe, reloc):
                     0) + pe.__data__[RVA_page + reloc_offset + 2:]
                 debug.debug(
                     'Warning: Unrelocation error: Case {0} in block {1} offset {2}, module {3}\n'.format(
-                        reloc_type, RVA_page, reloc_offset, pe.__modul_name__))
+                        reloc_type, RVA_page, reloc_offset, pe.module_name))
 
             elif reloc_type == 2:
                 '''The base relocation adds the low 16 bits of the difference to the 16-bit field at offset. 
@@ -630,7 +635,7 @@ def guided_derelocation(pe, reloc):
                     0) + pe.__data__[RVA_page + reloc_offset + 2:]
                 debug.debug(
                     'Warning: Unrelocation error: Case {0} in block {1} offset {2}, module {3}\n'.format(
-                        reloc_type, RVA_page, reloc_offset, pe.__modul_name__))
+                        reloc_type, RVA_page, reloc_offset, pe.module_name))
 
             elif reloc_type == 3:
                 '''The base relocation applies all 32 bits of the difference to the 32-bit field at offset.'''
@@ -647,7 +652,7 @@ def guided_derelocation(pe, reloc):
                                chr(0) + pe.__data__[RVA_page + reloc_offset + 4:]
                 debug.debug(
                     'Warning: Unrelocation error: Case {0} in block {1} offset {2}, module {3}\n'.format(
-                        reloc_type, RVA_page, reloc_offset, pe.__modul_name__))
+                        reloc_type, RVA_page, reloc_offset, pe.module_name))
             elif reloc_type == 10:
                 '''The base relocation applies the difference to the 64-bit field at offset. '''
                 pe.__data__ = pe.__data__[:RVA_page + reloc_offset+2] + \
@@ -661,7 +666,7 @@ def guided_derelocation(pe, reloc):
                 '''unreloc_data[RVA_page - PAGE_SIZE + reloc_offset] = 0x00
                 unreloc_data[RVA_page - PAGE_SIZE + reloc_offset + 1] = 0x00'''
                 debug.debug('Warning: Unrelocation error: Case {0} in block {1} offset {2}, module {3}\n'.format(
-                    reloc_type, RVA_page, reloc_offset, pe.__modul_name__))
+                    reloc_type, RVA_page, reloc_offset, pe.module_name))
 
         index += block_size
         if index+8 > len(reloc):

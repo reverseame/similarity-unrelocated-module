@@ -121,7 +121,7 @@ class SUM:
             self.config.derelocation = 'raw'
 
 
-        if (self.config.compare_hash or self.config.compare_file) > len(self.config.algorithms) > 1:
+        if (self.config.compare_hash or self.config.compare_file) and len(self.config.algorithms) > 1:
             raise RuntimeError('Comparisons only accept one algorithm. {}'.format(self.config.algorithms))
 
     def calculate(self):
@@ -264,10 +264,10 @@ class SUM:
         """
         
         if self.config.log_memory_pages:
-            if not self.config.SECTION or self.config.SECTION=='all' or 'PE' in self.config.SECTION:
+            if not self.config.section or self.config.section == 'all' or 'PE' in self.config.section:
                 logfile = open(self.config.log_memory_pages, "w")
             else:
-                debug.warning('Warning: PE is not being dumped')
+                logging.warning('Warning: PE is not being dumped')
 
 
         valid_page_array = self.get_valid_pages()
@@ -322,32 +322,37 @@ class SUM:
             data = sec.get_data()
             if len(data) == 0:
                 continue
+            sec_valid_pages = valid_page_array[sec.VirtualAddress/PAGE_SIZE: sec.VirtualAddress/PAGE_SIZE + sec.real_size/PAGE_SIZE]
             for engine in self.hash_engines:
-                num_pages, valid_pages, digesting_time, digest = engine.calculate(data=data, valid_pages=valid_page_array[sec.VirtualAddress/PAGE_SIZE: sec.VirtualAddress/PAGE_SIZE + sec.real_size/PAGE_SIZE ])
-                yield { 'digest':digest, 
-                    'digesting_time':digesting_time, 
-                    'base_address': self.config.base_address, 
+                num_pages, num_valid_pages, digesting_time, digest = engine.calculate(data=data, valid_pages=sec_valid_pages)
+                yield { 'digest':digest,
+                    'digesting_time':digesting_time,
+                    'base_address': self.config.base_address,
                     'mod_name': pe.module_name,
                     'section': sec.Name,
-                    'virtual_address': sec.VirtualAddress, 
-                    'size': len(data), 
+                    'virtual_address': sec.VirtualAddress,
+                    'size': len(data),
                     'algorithm': engine.get_algorithm(),
                     'num_pages': num_pages,
-                    'num_valid_pages': valid_pages,
-                    'pe_time': '{0:.20f}'.format(pe_memory_time), 
+                    'num_valid_pages': num_valid_pages,
+                    'pe_time': '{0:.20f}'.format(pe_memory_time),
                     'derelocation_time': '{0:.20f}'.format(pre_processing_time) if pre_processing_time else None,
-                    'valid_pages': valid_page_array[sec.VirtualAddress/PAGE_SIZE: sec.VirtualAddress/PAGE_SIZE + sec.real_size/PAGE_SIZE ], 
+                    'valid_pages': sec_valid_pages,
                     'preprocess': preprocess,
                     'pre_processing_time': pre_processing_time,
                     'PE_warnings': pe._PE__warnings}
-                
+
+                dump_path = None
                 if self.config.dump_dir:
                     dump_path = os.path.join(self.config.dump_dir, '{0}-{1}-{2:x}.dmp'.format(pe.module_name if pe.module_name else 'mod', re.sub(r'\x00', r'', re.sub(r'\/', r'.', sec.Name)), self.config.base_address))
                     self.backup_file(dump_path, data)
                 if self.config.log_memory_pages and sec.Name in ['PE', 'dump']:
                     if not self.config.dump_dir:
-                        debug.warning('Warning: Modules are not being dumped to file')
-                    logfile.write('{},{},{},{}:{}\n'.format(self.config.optparse_opts.location[7:], dump_path, hashlib.md5(pe.__data__[0:PAGE_SIZE]).hexdigest(), len(valid_pages), ', '.join([str(i) for i in range(0, len(valid_pages)) if valid_pages[i] ])))
+                        logging.warning('Warning: Modules are not being dumped to file')
+                    location = getattr(self.config, 'location', '') or ''
+                    if location.startswith('file://'):
+                        location = location[7:]
+                    logfile.write('{},{},{},{}:{}\n'.format(location, dump_path, hashlib.md5(pe.__data__[0:PAGE_SIZE]).hexdigest(), len(sec_valid_pages), ', '.join([str(i) for i in range(0, len(sec_valid_pages)) if sec_valid_pages[i] ])))
                             
         del data
         if 'logfile' in locals():
@@ -375,13 +380,15 @@ class SUM:
                     similarity = self.hash_engines[0].compare(sub_digest, h)
                     end = time.time()
 
-                    digest['similarity'] = similarity
-                    digest['compared_page'] = index
-                    digest['comparison_time'] = end - start
-                    digest['sub_digest'] = sub_digest
-                    digest['compared_digest'] = h
+                    # Yield a fresh copy so lazily-consumed results are not overwritten
+                    result = dict(digest)
+                    result['similarity'] = similarity
+                    result['compared_page'] = index
+                    result['comparison_time'] = end - start
+                    result['sub_digest'] = sub_digest
+                    result['compared_digest'] = h
 
-                    yield digest
+                    yield result
 
     @classmethod
     def list_algorithms(cls):
