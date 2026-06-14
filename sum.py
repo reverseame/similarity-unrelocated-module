@@ -26,6 +26,14 @@ PAGE_SIZE = 4096
 
 DERELOCATIONS = ['raw', 'guide', 'linear', 'best']
 
+
+def section_name(name):
+    """Normalize a PE section name (bytes from pefile, or synthetic str) to a
+    clean Python 3 str without trailing NUL padding."""
+    if isinstance(name, (bytes, bytearray)):
+        name = bytes(name).decode('latin-1', 'replace')
+    return name.rstrip('\x00')
+
 class SUM:
     """SumTool (Similarity Unrelocated Module Tool)
 
@@ -181,7 +189,7 @@ class SUM:
         """
         ret = []
         for sec in pe.sections:
-            ret += [sec.Name.translate(None, '\x00')]
+            ret += [section_name(sec.Name)]
 
         return ret
 
@@ -208,7 +216,7 @@ class SUM:
         else:
             for section in pe.sections:
                 for expresion in section_expr:
-                    if re.search(expresion, section.Name):
+                    if re.search(expresion, section_name(section.Name)):
                         ret.append(section)
                         break
         return ret
@@ -228,11 +236,11 @@ class SUM:
 
         # Iterate through all existing PE sections
         for index, sec in enumerate(pe.sections):
-            if search_header and search_header.group(1) == sec.Name.translate(None, '\x00'):
+            if search_header and search_header.group(1) == section_name(sec.Name):
                 # Get section header
                 return {'section': section, 'data': sec.__pack__(), 'offset': 0, 'size': len(sec.__pack__())}
 
-            elif section == sec.Name.translate(None, '\x00'):
+            elif section == section_name(sec.Name):
                 # Get section data
                 return {'section': sec.Name, 'data': sec.data, 'offset': sec.VirtualAddress,
                         'size': sec.SizeOfRawData}
@@ -246,7 +254,7 @@ class SUM:
             for page in [self.data[i:i+PAGE_SIZE] for i in range(0, len(self.data), PAGE_SIZE)]:
                 temp_valid_result =  False
                 for byte in page:
-                    if ord(byte) != 0:
+                    if (byte if isinstance(byte, int) else ord(byte)) != 0:
                         temp_valid_result = True
                         break
                 array_valid_pages.append(temp_valid_result)
@@ -282,7 +290,10 @@ class SUM:
         pe_memory_time = end - start
 
         if hasattr(pe, 'DIRECTORY_ENTRY_EXPORT'):
-            pe.module_name = pe.DIRECTORY_ENTRY_EXPORT.name #TODO: use pe
+            export_name = pe.DIRECTORY_ENTRY_EXPORT.name #TODO: use pe
+            if isinstance(export_name, (bytes, bytearray)):
+                export_name = bytes(export_name).decode('latin-1', 'replace')
+            pe.module_name = export_name
         else:
             pe.module_name = None
 
@@ -322,14 +333,14 @@ class SUM:
             data = sec.get_data()
             if len(data) == 0:
                 continue
-            sec_valid_pages = valid_page_array[sec.VirtualAddress/PAGE_SIZE: sec.VirtualAddress/PAGE_SIZE + sec.real_size/PAGE_SIZE]
+            sec_valid_pages = valid_page_array[sec.VirtualAddress//PAGE_SIZE: sec.VirtualAddress//PAGE_SIZE + sec.real_size//PAGE_SIZE]
             for engine in self.hash_engines:
                 num_pages, num_valid_pages, digesting_time, digest = engine.calculate(data=data, valid_pages=sec_valid_pages)
                 yield { 'digest':digest,
                     'digesting_time':digesting_time,
                     'base_address': self.config.base_address,
                     'mod_name': pe.module_name,
-                    'section': sec.Name,
+                    'section': section_name(sec.Name),
                     'virtual_address': sec.VirtualAddress,
                     'size': len(data),
                     'algorithm': engine.get_algorithm(),
@@ -344,9 +355,9 @@ class SUM:
 
                 dump_path = None
                 if self.config.dump_dir:
-                    dump_path = os.path.join(self.config.dump_dir, '{0}-{1}-{2:x}.dmp'.format(pe.module_name if pe.module_name else 'mod', re.sub(r'\x00', r'', re.sub(r'\/', r'.', sec.Name)), self.config.base_address))
+                    dump_path = os.path.join(self.config.dump_dir, '{0}-{1}-{2:x}.dmp'.format(pe.module_name if pe.module_name else 'mod', section_name(sec.Name).replace('/', '.'), self.config.base_address))
                     self.backup_file(dump_path, data)
-                if self.config.log_memory_pages and sec.Name in ['PE', 'dump']:
+                if self.config.log_memory_pages and section_name(sec.Name) in ['PE', 'dump']:
                     if not self.config.dump_dir:
                         logging.warning('Warning: Modules are not being dumped to file')
                     location = getattr(self.config, 'location', '') or ''
@@ -425,14 +436,14 @@ if __name__ == '__main__':
     if not os.path.isfile(args.file):
         print('Error: File {} is invalid.'.format(args.file))
         exit(-1)
-    file = open(args.file, 'r')
+    file = open(args.file, 'rb')
 
 
     if args.reloc:
-        if not os.path.isfile(args.reloc): 
+        if not os.path.isfile(args.reloc):
             print('Error: Reloc file {} is invalid.'.format(args.reloc))
             exit(-1)
-        reloc = open(args.reloc, 'r')
+        reloc = open(args.reloc, 'rb')
         args.reloc = reloc.read()
 
 
@@ -450,7 +461,7 @@ if __name__ == '__main__':
     else:
         try:
             if args.list_sections:
-                print( 'List of sections in the module: {}'.format(', '.join(tool.calculate().next().get('section'))))
+                print( 'List of sections in the module: {}'.format(', '.join(next(tool.calculate()).get('section'))))
             elif args.compare_hash or args.compare_file:
                 print( 'Name\t\tSection\tVirtual Address\tSize\tPre-processing\tAlgorithm\tSimilarity\tSub Digest\t\t\t\t\t\tCompared Digest')
                 print( '----\t\t-------\t---------------\t----\t--------------\t---------\t----------\t----------\t\t\t\t\t\t----------------')

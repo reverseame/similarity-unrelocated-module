@@ -1,0 +1,4 @@
+fixtures/
+*.dmp
+__pycache__/
+*.pyc
