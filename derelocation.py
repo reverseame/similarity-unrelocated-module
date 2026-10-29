@@ -517,7 +517,7 @@ def derelocation_code_86(pe):
             #instruction_vector[instuction_index + length_inst_sec] = -1 # Avoid inspect a instruction several times
 
             break_loop = False
-            for inst in md.disasm(pe.__data__[code_rva_offset + instuction_index:code_section.real_size], code_rva_offset + instuction_index):
+            for inst in md.disasm(bytes(pe.__data__[code_rva_offset + instuction_index:code_section.real_size]), code_rva_offset + instuction_index):
                 break_loop = False
                 for inst_byte in range(inst.address, inst.address+inst.size):
                     if pe.__visited__[inst_byte] != MARKS['UNKW_BYTE']:
@@ -545,7 +545,7 @@ def derelocation_code_86(pe):
                 except PeMemError as e:
                     if e.code == MARKS['NULL_PAGE']:
                         break
-            for inst in md.disasm(pe.__data__[code_rva_offset + longest_index:code_rva_offset + longest_index + max_length], code_rva_offset+longest_index):
+            for inst in md.disasm(bytes(pe.__data__[code_rva_offset + longest_index:code_rva_offset + longest_index + max_length]), code_rva_offset+longest_index):
                 #print "{}\t{}\t{}".format(hex(inst.address), inst.mnemonic, inst.op_str)
                 try:
                     pe.set_visited(pointer=inst.address, size=inst.size, tag=MARKS['INSTRUCTION_BYTE'])
@@ -579,6 +579,14 @@ def derelocation_code_64(pe):
     
 
 def linear_sweep_derelocation(pe):
+    # set_zero_* modify the image in place (bytearray); give it back as bytes when done.
+    try:
+        _linear_sweep_derelocation(pe)
+    finally:
+        pe.freeze_data()
+
+
+def _linear_sweep_derelocation(pe):
     if pe.PE_TYPE:
         derelocation_OptionalHeader_ImageBase(pe)
         derelocation_delay_import(pe)
@@ -604,6 +612,8 @@ def linear_sweep_derelocation(pe):
 
 def guided_derelocation(pe, reloc):
     derelocation_OptionalHeader_ImageBase(pe)
+    # Modify the image in place: rebuilding bytes for every relocation entry is quadratic.
+    data = pe.writable_data()
     index = 0
     try:
         RVA_page = unpack('I', reloc[index:index + 4])[0]
@@ -615,14 +625,15 @@ def guided_derelocation(pe, reloc):
         for reloc_typ_add in unpack('H'*(len(reloc[index+8:index+block_size]) // 2), reloc[index+8:index+block_size]):
             reloc_type = (reloc_typ_add & 0xF000) >> 12
             reloc_offset = (reloc_typ_add & 0x0FFF)
-            if RVA_page + reloc_offset >= len(pe.__data__):  # Out of range
+            position = RVA_page + reloc_offset
+            if position >= len(data):  # Out of range
                continue
             if reloc_type == 0:
                 continue
             elif reloc_type == 1:
                 '''The base relocation adds the high 16 bits of the difference to the 16-bit field at offset.
                 The 16-bit field represents the high value of a 32-bit word.'''
-                pe.__data__ = pe.__data__[:RVA_page + reloc_offset] + b'\x00\x00' + pe.__data__[RVA_page + reloc_offset + 2:]
+                data[position:position + 2] = b'\x00\x00'
                 debug.debug(
                     'Warning: Unrelocation error: Case {0} in block {1} offset {2}, module {3}\n'.format(
                         reloc_type, RVA_page, reloc_offset, pe.module_name))
@@ -630,7 +641,7 @@ def guided_derelocation(pe, reloc):
             elif reloc_type == 2:
                 '''The base relocation adds the low 16 bits of the difference to the 16-bit field at offset.
                 The 16-bit field represents the low half of a 32-bit word.'''
-                pe.__data__ = pe.__data__[:RVA_page + reloc_offset] + b'\x00\x00' + pe.__data__[RVA_page + reloc_offset + 2:]
+                data[position:position + 2] = b'\x00\x00'
                 debug.debug(
                     'Warning: Unrelocation error: Case {0} in block {1} offset {2}, module {3}\n'.format(
                         reloc_type, RVA_page, reloc_offset, pe.module_name))
@@ -638,26 +649,24 @@ def guided_derelocation(pe, reloc):
             elif reloc_type == 3:
                 '''The base relocation applies all 32 bits of the difference to the 32-bit field at offset.'''
                 # As low 16-bit of image base address are always \x00\x00, only it's necessary set higher 16-bit to zero.
-                pe.__data__ = pe.__data__[:RVA_page + reloc_offset + 2] + b'\x00\x00' + pe.__data__[RVA_page + reloc_offset + 4:]
+                data[position + 2:position + 4] = b'\x00\x00'
 
             elif reloc_type == 4:
                 '''The base relocation adds the high 16 bits of the difference to the 16-bit field at offset. 
                 The 16-bit field represents the high value of a 32-bit word. The low 16 bits of the 32-bit value 
                 are stored in the 16-bit word that follows this base relocation. This means that this base
                 relocation occupies two slots. '''
-                pe.__data__ = pe.__data__[:RVA_page + reloc_offset] + b'\x00\x00\x00\x00' + pe.__data__[RVA_page + reloc_offset + 4:]
+                data[position:position + 4] = b'\x00\x00\x00\x00'
                 debug.debug(
                     'Warning: Unrelocation error: Case {0} in block {1} offset {2}, module {3}\n'.format(
                         reloc_type, RVA_page, reloc_offset, pe.module_name))
             elif reloc_type == 10:
                 '''The base relocation applies the difference to the 64-bit field at offset. '''
-                pe.__data__ = pe.__data__[:RVA_page + reloc_offset+2] + b'\x00\x00\x00\x00\x00\x00' + pe.__data__[RVA_page + reloc_offset + 8:]
+                data[position + 2:position + 8] = b'\x00\x00\x00\x00\x00\x00'
 
             else:
                 # Set 0x00 0x00 bytes modified by relocation
-                pe.__data__ = pe.__data__[:RVA_page + reloc_offset] + b'\x00\x00\x00\x00' + pe.__data__[RVA_page + reloc_offset + 4:]
-                '''unreloc_data[RVA_page - PAGE_SIZE + reloc_offset] = 0x00
-                unreloc_data[RVA_page - PAGE_SIZE + reloc_offset + 1] = 0x00'''
+                data[position:position + 4] = b'\x00\x00\x00\x00'
                 debug.debug('Warning: Unrelocation error: Case {0} in block {1} offset {2}, module {3}\n'.format(
                     reloc_type, RVA_page, reloc_offset, pe.module_name))
 
@@ -666,6 +675,7 @@ def guided_derelocation(pe, reloc):
             break
         RVA_page = unpack('I', reloc[index:index + 4])[0]
         block_size = unpack('I', reloc[index + 4:index + 8])[0]
+    pe.freeze_data()
 
 
 class DerelocationError(Exception):
